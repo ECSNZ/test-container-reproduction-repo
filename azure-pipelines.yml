@@ -1,0 +1,19 @@
+trigger:
+  - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+steps:
+  - task: UseDotNet@2
+    displayName: 'Use .NET 9.0 SDK'
+    inputs:
+      packageType: sdk
+      version: '9.0.x'
+
+  - task: DotNetCoreCLI@2
+    displayName: 'dotnet test'
+    inputs:
+      command: test
+      projects: '**/*.Tests.csproj'
+      arguments: '--configuration Release'
