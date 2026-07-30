@@ -1,22 +1,22 @@
 using Elasticsearch.Net;
 using Nest;
+using NUnit.Framework;
 using Testcontainers.Elasticsearch;
 
 namespace ProductSearch.Tests;
 
-public class ProductIndexingTests : IAsyncLifetime
+[TestFixture]
+public class ProductIndexingTests
 {
-    private readonly ElasticsearchContainer _container;
+    private ElasticsearchContainer _container = null!;
     private IElasticClient _client = null!;
     private const string IndexName = "products";
+    private static readonly List<Product> SeededProducts = new();
 
-    public ProductIndexingTests()
+    [OneTimeSetUp]
+    public async Task OneTimeSetUp()
     {
-        _container = new ElasticsearchBuilder("elasticsearch:8.6.1").Build();
-    }
-
-    public async Task InitializeAsync()
-    {
+        _container = new ElasticsearchBuilder("elasticsearch:8.11.0").Build();
         await _container.StartAsync();
 
         var connectionString = _container.GetConnectionString();
@@ -26,38 +26,53 @@ public class ProductIndexingTests : IAsyncLifetime
             .DefaultIndex(IndexName);
 
         _client = new ElasticClient(settings);
+
+        for (var i = 1; i <= 20; i++)
+        {
+            var product = new Product
+            {
+                Id = i.ToString(),
+                Name = $"Product {i}",
+                Description = $"Description for product {i}",
+                Price = i * 10.00m
+            };
+            SeededProducts.Add(product);
+            await _client.IndexDocumentAsync(product);
+        }
+
+        await _client.Indices.RefreshAsync(IndexName);
     }
 
-    public async Task DisposeAsync()
+    [OneTimeTearDown]
+    public async Task OneTimeTearDown()
     {
         await _container.DisposeAsync();
+        SeededProducts.Clear();
     }
 
-    [Fact]
+    [Test]
     public async Task IndexProduct_ThenRetrieve_ShouldReturnIndexedProduct()
     {
-        // Arrange
-        var product = new Product
-        {
-            Id = "1",
-            Name = "Test Product",
-            Description = "A product used for testing",
-            Price = 9.99m
-        };
+        var expected = SeededProducts.First();
 
-        // Act: index the product
-        var indexResponse = await _client.IndexDocumentAsync(product);
-        Assert.True(indexResponse.IsValid, $"Indexing failed: {indexResponse.DebugInformation}");
+        var getResponse = await _client.GetAsync<Product>(expected.Id, g => g.Index(IndexName));
 
-        // Refresh the index so the document is immediately searchable
-        await _client.Indices.RefreshAsync(IndexName);
+        Assert.That(getResponse.IsValid, Is.True, $"Get failed: {getResponse.DebugInformation}");
+        Assert.That(getResponse.Source, Is.Not.Null);
+        Assert.That(getResponse.Source!.Name, Is.EqualTo(expected.Name));
+        Assert.That(getResponse.Source.Description, Is.EqualTo(expected.Description));
+        Assert.That(getResponse.Source.Price, Is.EqualTo(expected.Price));
+    }
 
-        // Act: retrieve the product by id
-        var getResponse = await _client.GetAsync<Product>(product.Id, g => g.Index(IndexName));
-        Assert.True(getResponse.IsValid, $"Get failed: {getResponse.DebugInformation}");
-        Assert.NotNull(getResponse.Source);
-        Assert.Equal(product.Name, getResponse.Source.Name);
-        Assert.Equal(product.Description, getResponse.Source.Description);
-        Assert.Equal(product.Price, getResponse.Source.Price);
+    [Test]
+    public async Task AllSeededProducts_ShouldBeRetrievable()
+    {
+        var searchResponse = await _client.SearchAsync<Product>(s => s
+            .Index(IndexName)
+            .MatchAll()
+            .Size(20));
+
+        Assert.That(searchResponse.IsValid, Is.True, $"Search failed: {searchResponse.DebugInformation}");
+        Assert.That(searchResponse.Documents.Count, Is.EqualTo(SeededProducts.Count));
     }
 }
